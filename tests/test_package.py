@@ -10,6 +10,8 @@ from skill_forge.package import (
     build_package,
     collect_files,
     is_excluded,
+    read_package,
+    verify_package,
 )
 
 
@@ -98,3 +100,37 @@ def test_refuses_overwrite_without_force(good_skill):
     with pytest.raises(PackageError, match="--force"):
         build_package(good_skill)
     assert build_package(good_skill, force=True).path.exists()
+
+
+def test_read_and_verify_package(tmp_path):
+    skill = write_skill(tmp_path, files={"references/a.md": "# A\n"})
+    result = build_package(skill)
+    contents = read_package(result.path)
+    assert sorted(contents) == ["SKILL.md", "references/a.md"]
+    check = verify_package(result.path)
+    assert check.ok
+    assert check.path == result.path
+
+
+def test_read_package_rejects_non_zip(tmp_path):
+    fake = tmp_path / "sahte.skill"
+    fake.write_text("zip değil", encoding="utf-8")
+    with pytest.raises(PackageError, match="geçerli"):
+        read_package(fake)
+
+
+@pytest.mark.parametrize(
+    "entries, message",
+    [
+        ({"a/SKILL.md": "x", "b/SKILL.md": "x"}, "tek bir skill"),
+        ({"a/README.md": "x"}, "SKILL.md"),
+        ({"a/../kotu.md": "x", "a/SKILL.md": "x"}, "güvensiz"),
+    ],
+)
+def test_read_package_rejects_bad_layout(tmp_path, entries, message):
+    path = tmp_path / "kotu.skill"
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    with pytest.raises(PackageError, match=message):
+        read_package(path)

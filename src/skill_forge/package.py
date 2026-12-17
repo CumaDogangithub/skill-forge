@@ -92,3 +92,48 @@ def build_package(
             archive.writestr(info, source.read_bytes())
     os.replace(tmp, out)
     return PackageResult(path=out, name=name, files=files, size=out.stat().st_size, validation=validation)
+
+
+def read_package(path: str | Path) -> dict[str, bytes]:
+    """.skill arşivini okur; {göreli yol: içerik} döndürür (kök klasör adı çıkarılır)."""
+    path = Path(path)
+    try:
+        archive = zipfile.ZipFile(path)
+    except zipfile.BadZipFile as exc:
+        raise PackageError(f"'{path}' geçerli bir .skill arşivi değil") from exc
+    with archive:
+        names = [n for n in archive.namelist() if not n.endswith("/")]
+        roots = {n.split("/", 1)[0] for n in names}
+        if len(roots) != 1 or any("/" not in n for n in names):
+            raise PackageError("Arşivde tek bir skill klasörü olmalı")
+        contents: dict[str, bytes] = {}
+        for entry in names:
+            rel = entry.split("/", 1)[1]
+            if rel.startswith("/") or ".." in rel.split("/"):
+                raise PackageError(f"Arşivde güvensiz yol: {entry}")
+            contents[rel] = archive.read(entry)
+    if SKILL_FILE not in contents:
+        raise PackageError(f"Arşivde {SKILL_FILE} yok")
+    return contents
+
+
+def package_root(path: str | Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        return archive.namelist()[0].split("/", 1)[0]
+
+
+def verify_package(path: str | Path) -> ValidationResult:
+    """Arşivi geçici bir klasöre açıp yeniden doğrular."""
+    import tempfile
+
+    contents = read_package(path)
+    root = package_root(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        skill_dir = Path(tmp) / root
+        for rel, data in contents.items():
+            target = skill_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        result = validate_skill(skill_dir)
+        result.path = Path(path)
+        return result
