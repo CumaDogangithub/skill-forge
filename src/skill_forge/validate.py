@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -17,6 +18,9 @@ MIN_DESCRIPTION_LENGTH = 40
 ALLOWED_KEYS = ("name", "description", "license", "allowed-tools", "metadata", "compatibility")
 MAX_BODY_LINES = 500
 PLACEHOLDER = "TODO"
+MAX_FILE_BYTES = 5 * 1024 * 1024
+JUNK_NAMES = {".DS_Store", "Thumbs.db", "__pycache__", ".git", ".ipynb_checkpoints"}
+JUNK_SUFFIXES = (".pyc", ".pyo", ".swp")
 
 LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 SCHEME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -119,6 +123,7 @@ def validate_skill(path: str | Path) -> ValidationResult:
     _check_meta(document, skill_dir, add)
     _check_body(document, add)
     _check_links(document, skill_dir, add)
+    _check_files(skill_dir, add)
     return result
 
 
@@ -260,3 +265,26 @@ def _is_url(target: str) -> bool:
     """http:, mailto: gibi şemaları URL sayar; 'C:' gibi sürücü harflerini saymaz."""
     match = SCHEME_PATTERN.match(target)
     return bool(match) and len(match.group(0)) > 2
+
+
+def _check_files(skill_dir: Path, add) -> None:
+    for current, dirs, files in os.walk(skill_dir):
+        rel_dir = Path(current).relative_to(skill_dir)
+        for name in sorted(dirs):
+            if name in JUNK_NAMES:
+                add(Issue("W107", Severity.WARNING, f"Gereksiz klasör (pakete alınmaz): {(rel_dir / name).as_posix()}"))
+        dirs[:] = sorted(d for d in dirs if d not in JUNK_NAMES)
+        for name in sorted(files):
+            rel = (rel_dir / name).as_posix()
+            if name in JUNK_NAMES or name.endswith(JUNK_SUFFIXES):
+                add(Issue("W107", Severity.WARNING, f"Gereksiz dosya (pakete alınmaz): {rel}"))
+                continue
+            size = (Path(current) / name).stat().st_size
+            if size > MAX_FILE_BYTES:
+                add(
+                    Issue(
+                        "W106",
+                        Severity.WARNING,
+                        f"Büyük dosya ({size // 1024} KB): {rel}; skill'leri küçük tutun",
+                    )
+                )
