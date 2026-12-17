@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+import re
 from typing import Any
 
 from .frontmatter import FrontmatterError, SkillDocument, parse
@@ -16,6 +17,9 @@ MIN_DESCRIPTION_LENGTH = 40
 ALLOWED_KEYS = ("name", "description", "license", "allowed-tools", "metadata", "compatibility")
 MAX_BODY_LINES = 500
 PLACEHOLDER = "TODO"
+
+LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+SCHEME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 
 class Severity(str, Enum):
@@ -114,6 +118,7 @@ def validate_skill(path: str | Path) -> ValidationResult:
 
     _check_meta(document, skill_dir, add)
     _check_body(document, add)
+    _check_links(document, skill_dir, add)
     return result
 
 
@@ -215,3 +220,43 @@ def _check_body(document: SkillDocument, add) -> None:
                 )
             )
             break
+
+
+def iter_links(document: SkillDocument):
+    """Gövdedeki markdown bağlantılarını (hedef, satır) olarak verir."""
+    in_code = False
+    for offset, line in enumerate(document.body.split("\n")):
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        for match in LINK_PATTERN.finditer(line):
+            yield match.group(1), document.body_line + offset
+
+
+def _check_links(document: SkillDocument, skill_dir: Path, add) -> None:
+    root = skill_dir.resolve()
+    for target, line in iter_links(document):
+        if target.startswith("#") or _is_url(target):
+            continue
+        path_part = target.split("#", 1)[0].split("?", 1)[0]
+        if not path_part:
+            continue
+        if "\\" in path_part:
+            add(Issue("W105", Severity.WARNING, f"Bağlantıda ters bölü var, '/' kullanın: {target}", line=line))
+            continue
+        if path_part.startswith("/") or SCHEME_PATTERN.match(path_part):
+            add(Issue("W105", Severity.WARNING, f"Mutlak yol yerine skill'e göre göreli yol kullanın: {target}", line=line))
+            continue
+        resolved = (skill_dir / path_part).resolve()
+        if root not in resolved.parents and resolved != root:
+            add(Issue("E012", Severity.ERROR, f"Bağlantı skill klasörünün dışına çıkıyor: {target}", line=line))
+        elif not resolved.exists():
+            add(Issue("E012", Severity.ERROR, f"Bağlantı verilen dosya bulunamadı: {target}", line=line))
+
+
+def _is_url(target: str) -> bool:
+    """http:, mailto: gibi şemaları URL sayar; 'C:' gibi sürücü harflerini saymaz."""
+    match = SCHEME_PATTERN.match(target)
+    return bool(match) and len(match.group(0)) > 2
