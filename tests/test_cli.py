@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -107,6 +108,25 @@ def test_version_and_usage_errors(capsys):
     with pytest.raises(SystemExit) as info:
         main([])
     assert info.value.code == 2
+
+
+def test_validate_json(tmp_path, capsys):
+    write_skill(tmp_path, name="bir")
+    write_skill(tmp_path, name="iki", meta="name: iki\ndescription: Kısa\n")
+    code, out, _ = run(capsys, "validate", tmp_path, "--format", "json", "--strict")
+    assert code == 1
+    data = json.loads(out)
+    assert [d["name"] for d in data] == ["bir", "iki"]
+    assert [d["passed"] for d in data] == [True, False]
+    assert data[1]["issues"][0]["code"] == "W103"
+
+
+def test_info_json(good_skill, capsys):
+    code, out, _ = run(capsys, "info", good_skill, "--format", "json")
+    assert code == 0
+    data = json.loads(out)
+    assert data["name"] == "satis-raporu"
+    assert data["file_count"] == 1
 
 
 def test_module_entry_point(good_skill):

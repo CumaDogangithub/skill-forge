@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -59,10 +60,14 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     results = [_validate_one(path) for path in expand_paths(args.paths)]
-    for result in results:
-        _print_result(result, args.strict)
+    if args.format == "json":
+        payload = [r.to_dict() | {"passed": r.passed(args.strict)} for r in results]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        for result in results:
+            _print_result(result, args.strict)
     failed = sum(not r.passed(args.strict) for r in results)
-    if len(results) > 1:
+    if len(results) > 1 and args.format == "text":
         print(f"\n{len(results)} skill denetlendi, {failed} tanesi kaldı.")
     return 1 if failed else 0
 
@@ -83,6 +88,9 @@ def cmd_package(args: argparse.Namespace) -> int:
 
 def cmd_info(args: argparse.Namespace) -> int:
     info = skill_info(args.path)
+    if args.format == "json":
+        print(json.dumps(info.to_dict(), ensure_ascii=False, indent=2))
+        return 0
     print(f"Ad:        {info.name}")
     print(f"Açıklama:  {info.description}")
     print(f"Dosyalar:  {len(info.files)} ({info.total_bytes} bayt)")
@@ -119,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     validate = sub.add_parser("validate", help="SKILL.md ve klasörü denetle")
     validate.add_argument("paths", nargs="+", help="skill klasörü, SKILL.md, .skill dosyası ya da skill'lerin üst klasörü")
     validate.add_argument("--strict", action="store_true", help="uyarıları da başarısızlık say")
+    validate.add_argument("--format", choices=("text", "json"), default="text", help="çıktı biçimi")
     validate.set_defaults(func=cmd_validate)
 
     package = sub.add_parser("package", help="skill'i .skill arşivine paketle")
@@ -130,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     info = sub.add_parser("info", help="skill ya da paket özetini göster")
     info.add_argument("path", help="skill klasörü ya da .skill dosyası")
+    info.add_argument("--format", choices=("text", "json"), default="text", help="çıktı biçimi")
     info.set_defaults(func=cmd_info)
 
     templates = sub.add_parser("templates", help="şablonları listele")
