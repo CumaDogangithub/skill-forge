@@ -1,0 +1,185 @@
+"""Bir skill klasörünü ve SKILL.md dosyasını kurallara göre denetler."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from .frontmatter import FrontmatterError, SkillDocument, parse
+from .naming import name_problems
+
+SKILL_FILE = "SKILL.md"
+MAX_DESCRIPTION_LENGTH = 1024
+MIN_DESCRIPTION_LENGTH = 40
+ALLOWED_KEYS = ("name", "description", "license", "allowed-tools", "metadata", "compatibility")
+
+
+class Severity(str, Enum):
+    ERROR = "error"
+    WARNING = "warning"
+
+
+@dataclass(frozen=True)
+class Issue:
+    code: str
+    severity: Severity
+    message: str
+    line: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "severity": self.severity.value,
+            "message": self.message,
+            "line": self.line,
+        }
+
+    def __str__(self) -> str:
+        where = f"satır {self.line}: " if self.line else ""
+        return f"{self.code} [{self.severity.value}] {where}{self.message}"
+
+
+@dataclass
+class ValidationResult:
+    path: Path
+    issues: list[Issue] = field(default_factory=list)
+    document: SkillDocument | None = None
+
+    @property
+    def errors(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity is Severity.ERROR]
+
+    @property
+    def warnings(self) -> list[Issue]:
+        return [i for i in self.issues if i.severity is Severity.WARNING]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def passed(self, strict: bool = False) -> bool:
+        return self.ok and not (strict and self.warnings)
+
+    def codes(self) -> list[str]:
+        return [i.code for i in self.issues]
+
+    def to_dict(self) -> dict[str, Any]:
+        meta = self.document.meta if self.document else {}
+        return {
+            "path": str(self.path),
+            "name": meta.get("name"),
+            "ok": self.ok,
+            "errors": len(self.errors),
+            "warnings": len(self.warnings),
+            "issues": [i.to_dict() for i in self.issues],
+        }
+
+
+def resolve_skill_dir(path: str | Path) -> Path:
+    """Klasör ya da doğrudan SKILL.md yolu verilebilir; skill klasörünü döndürür."""
+    path = Path(path)
+    if path.is_file() and path.name == SKILL_FILE:
+        return path.parent
+    return path
+
+
+def validate_skill(path: str | Path) -> ValidationResult:
+    skill_dir = resolve_skill_dir(path)
+    result = ValidationResult(path=skill_dir)
+    add = result.issues.append
+
+    if not skill_dir.is_dir():
+        add(Issue("E000", Severity.ERROR, f"Klasör bulunamadı: {skill_dir}"))
+        return result
+    skill_file = skill_dir / SKILL_FILE
+    if not skill_file.is_file():
+        add(Issue("E001", Severity.ERROR, f"{SKILL_FILE} dosyası yok"))
+        return result
+
+    try:
+        text = skill_file.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        add(Issue("E002", Severity.ERROR, f"{SKILL_FILE} UTF-8 olarak okunamadı"))
+        return result
+    try:
+        document = parse(text)
+    except FrontmatterError as exc:
+        add(Issue("E002", Severity.ERROR, str(exc), line=exc.line))
+        return result
+    result.document = document
+
+    _check_meta(document, skill_dir, add)
+    return result
+
+
+def _check_meta(document: SkillDocument, skill_dir: Path, add) -> None:
+    meta = document.meta
+
+    name = meta.get("name")
+    if name is None or (isinstance(name, str) and not name.strip()):
+        add(Issue("E003", Severity.ERROR, "Ön bilgide 'name' alanı zorunlu"))
+    elif not isinstance(name, str):
+        add(Issue("E004", Severity.ERROR, "'name' bir metin olmalı"))
+    else:
+        for problem in name_problems(name):
+            add(Issue("E004", Severity.ERROR, f"Geçersiz ad '{name}': {problem}"))
+        if skill_dir.name != name and not name_problems(name):
+            add(
+                Issue(
+                    "E005",
+                    Severity.ERROR,
+                    f"Ad '{name}' klasör adıyla ('{skill_dir.name}') aynı olmalı",
+                )
+            )
+
+    description = meta.get("description")
+    if description is None or (isinstance(description, str) and not description.strip()):
+        add(Issue("E006", Severity.ERROR, "Ön bilgide 'description' alanı zorunlu"))
+    elif not isinstance(description, str):
+        add(Issue("E006", Severity.ERROR, "'description' bir metin olmalı"))
+    else:
+        text = description.strip()
+        if len(text) > MAX_DESCRIPTION_LENGTH:
+            add(
+                Issue(
+                    "E007",
+                    Severity.ERROR,
+                    f"Açıklama en fazla {MAX_DESCRIPTION_LENGTH} karakter olabilir ({len(text)} karakter)",
+                )
+            )
+        if "<" in text or ">" in text:
+            add(Issue("E008", Severity.ERROR, "Açıklama '<' ya da '>' karakteri içeremez"))
+        if len(text) < MIN_DESCRIPTION_LENGTH:
+            add(
+                Issue(
+                    "W103",
+                    Severity.WARNING,
+                    "Açıklama çok kısa; skill'in ne yaptığını ve ne zaman kullanılacağını yazın",
+                )
+            )
+
+    for key in meta:
+        if key not in ALLOWED_KEYS:
+            add(
+                Issue(
+                    "W101",
+                    Severity.WARNING,
+                    f"Bilinmeyen ön bilgi alanı '{key}' (izinli: {', '.join(ALLOWED_KEYS)})",
+                )
+            )
+
+    tools = meta.get("allowed-tools")
+    if tools is not None and not _is_tool_list(tools):
+        add(Issue("E009", Severity.ERROR, "'allowed-tools' bir metin ya da metin listesi olmalı"))
+
+    metadata = meta.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        add(Issue("E010", Severity.ERROR, "'metadata' bir sözlük olmalı"))
+
+
+def _is_tool_list(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
