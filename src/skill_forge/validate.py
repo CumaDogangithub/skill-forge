@@ -14,6 +14,8 @@ SKILL_FILE = "SKILL.md"
 MAX_DESCRIPTION_LENGTH = 1024
 MIN_DESCRIPTION_LENGTH = 40
 ALLOWED_KEYS = ("name", "description", "license", "allowed-tools", "metadata", "compatibility")
+MAX_BODY_LINES = 500
+PLACEHOLDER = "TODO"
 
 
 class Severity(str, Enum):
@@ -111,6 +113,7 @@ def validate_skill(path: str | Path) -> ValidationResult:
     result.document = document
 
     _check_meta(document, skill_dir, add)
+    _check_body(document, add)
     return result
 
 
@@ -159,6 +162,8 @@ def _check_meta(document: SkillDocument, skill_dir: Path, add) -> None:
                     "Açıklama çok kısa; skill'in ne yaptığını ve ne zaman kullanılacağını yazın",
                 )
             )
+        if PLACEHOLDER in text:
+            add(Issue("W108", Severity.WARNING, "Açıklamada doldurulmamış TODO var"))
 
     for key in meta:
         if key not in ALLOWED_KEYS:
@@ -183,3 +188,30 @@ def _is_tool_list(value: Any) -> bool:
     if isinstance(value, str):
         return bool(value.strip())
     return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+
+
+def _check_body(document: SkillDocument, add) -> None:
+    body = document.body
+    if not body.strip():
+        add(Issue("E011", Severity.ERROR, "SKILL.md gövdesi boş; talimatları ön bilginin altına yazın"))
+        return
+    lines = body.rstrip("\n").split("\n")
+    if len(lines) > MAX_BODY_LINES:
+        add(
+            Issue(
+                "W102",
+                Severity.WARNING,
+                f"Gövde {len(lines)} satır; {MAX_BODY_LINES} satırın altında tutup ayrıntıyı ayrı dosyalara taşıyın",
+            )
+        )
+    for offset, line in enumerate(lines):
+        if PLACEHOLDER in line:
+            add(
+                Issue(
+                    "W108",
+                    Severity.WARNING,
+                    "Gövdede doldurulmamış TODO var",
+                    line=document.body_line + offset,
+                )
+            )
+            break
